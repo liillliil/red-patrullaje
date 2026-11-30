@@ -143,7 +143,7 @@ function ir(sec) {
   var loaders = {
     dash: cargarDash, qrs: cargarQRs, estadisticas: function () { if (!ESTAD) cargarEstadisticas(); }, usuarios: cargarUsuarios, distritos: cargarDistritos, mallas: function () { cargarMallas(); },
     mapa: function () { cargarPoliciasSelect('mPol', val('#mDist')); if (!MAP_ESC) consultarMapa(); },
-    cobertura: function () { if (!MAP_COB) consultarCobertura(); },
+    cobertura: function () { consultarCobertura(null, !!MAP_COB); },
     reportes: function () { cargarPoliciasSelect('rPol', val('#rDist')); },
     cuenta: renderCuenta
   };
@@ -265,60 +265,97 @@ async function consultarMapa(btn) {
   });
 }
 
-async function consultarCobertura(btn) {
+var COB_TIMER = null;
+async function consultarCobertura(btn, refresco) {
   await run(btn, async function () {
     COB_DATA = await apiT('mapaCobertura', { fecha: val('#cFecha'), distritoId: val('#cDist') });
     if (!MAP_COB) MAP_COB = await gmMapa($('#mapCob'), { mapTypeId: 'hybrid' });
-    dibujarCobertura();
+    dibujarCobertura(refresco);
+    programarRefrescoCob();
   });
 }
-function dibujarCobertura() {
+/** En el día de hoy, el mapa se actualiza solo cada minuto mientras esté abierto */
+function programarRefrescoCob() {
+  clearTimeout(COB_TIMER);
+  if (!COB_DATA || COB_DATA.fecha !== COB_DATA.hoy) return;
+  COB_TIMER = setTimeout(function () {
+    var sec = $('#s-cobertura');
+    if (sec && !sec.hidden && !document.hidden) consultarCobertura(null, true).catch(function () {});
+    else programarRefrescoCob();
+  }, 60000);
+}
+var EST_COB = {
+  'ATRAPADA': { color: '#15925a', ico: '✓', txt: 'Atrapada' },
+  'EN CURSO': { color: '#e59a00', ico: '⏳', txt: 'En su horario ahora' },
+  'PENDIENTE': { color: '#5f6b7a', ico: '', txt: 'Pendiente' },
+  'NO CUMPLIDO': { color: '#cf3b3b', ico: '✕', txt: 'NO CUMPLIDO' }
+};
+function gmMoneda(map, p, html, titulo) {
+  var e = EST_COB[p.estado] || EST_COB.PENDIENTE, d = document.createElement('div');
+  d.className = 'gm-pill est-' + p.estado.replace(' ', '-').toLowerCase();
+  d.style.background = e.color;
+  d.innerHTML = (e.ico ? '<b>' + e.ico + '</b> ' : '') + esc(p.hora);
+  var mk = new google.maps.marker.AdvancedMarkerElement({ position: { lat: Number(p.lat), lng: Number(p.lng) }, content: d, title: titulo || '', zIndex: p.estado === 'NO CUMPLIDO' ? 30 : p.estado === 'EN CURSO' ? 20 : 10 });
+  gmPopup(map, mk, html);
+  return mk;
+}
+function dibujarCobertura(mantenerVista) {
   if (!COB_DATA || !MAP_COB) return;
   var radio = Number(val('#cRadio')) || CFG.radio;
   var map = MAP_COB, bounds = [];
+  var on = {}; LEY.cob.forEach(function (it) { if (it.key) on[it.key] = it.on; });
   map.__info.close();
   limpiarCapas('cob');
-  var escPorPunto = {};
-  COB_DATA.escaneos.forEach(function (e) { if (e.puntoId && e.validez === 'VALIDO') escPorPunto[e.puntoId] = (escPorPunto[e.puntoId] || 0) + 1; });
-  var unicos = {};
-  var capasMalla = COB_DATA.mallas.map(function (m, i) {
+  var T = COB_DATA.totales || {};
+  var esHoy = COB_DATA.fecha === COB_DATA.hoy;
+  LEY.cob.push({ soloTexto: true, layer: new Capa(), html:
+    '<b>Monedas del ' + esc(COB_DATA.fecha) + '</b>' + (esHoy ? ' <span class="muted">· ' + esc(COB_DATA.hora) + ' · se actualiza cada minuto</span>' : '') +
+    '<div class="cob-tot">' +
+    '<span style="background:#15925a">✓ ' + (T['ATRAPADA'] || 0) + ' atrapadas</span>' +
+    '<span style="background:#e59a00">⏳ ' + (T['EN CURSO'] || 0) + ' en horario</span>' +
+    '<span style="background:#5f6b7a">' + (T['PENDIENTE'] || 0) + ' pendientes</span>' +
+    '<span style="background:#cf3b3b">✕ ' + (T['NO CUMPLIDO'] || 0) + ' no cumplidas</span></div>' });
+  COB_DATA.mallas.forEach(function (m, i) {
     var color = COLORES[i % COLORES.length], lg = new Capa();
     var line = m.puntos.map(function (p) { return [p.lat, p.lng]; });
-    if (line.length > 1) lg.add(gmLinea(line, color, 4, false, true));
-    var hechos = 0;
+    if (line.length > 1) lg.add(gmLinea(line, color, 3, true, true));
     m.puntos.forEach(function (p) {
-      unicos[p.qrId] = 1; bounds.push([p.lat, p.lng]);
-      var ok = !!escPorPunto[p.id]; if (ok) hechos++;
-      lg.add(gmCirculo(p.lat, p.lng, radio, color, .3));
-      lg.add(gmNum(map, p.lat, p.lng, p.orden, color, '<div class="pop"><b>' + esc(m.nombre) + '</b><br>Orden ' + p.orden + ': <b>Punto ' + p.qrNumero + '</b> – ' + esc(p.qrNombre) +
-        '<br>Hora programada: ' + esc(p.hora || 'libre') + '<br>Radio de cobertura: ' + radio + ' m<br>Integrantes: ' + esc(m.asignados.join(', ')) +
-        '<br>Estado: ' + (ok ? '<span class="badge b-ok">Atrapada</span>' : '<span class="badge b-warn">Pendiente</span>') + '</div>', 'Orden ' + p.orden + ' · ' + p.qrNombre));
+      bounds.push([p.lat, p.lng]);
+      var e = EST_COB[p.estado] || EST_COB.PENDIENTE;
+      lg.add(gmCirculo(p.lat, p.lng, radio, e.color, .18));
+      lg.add(gmMoneda(map, p, '<div class="pop"><div style="margin-bottom:4px"><span class="badge" style="background:' + e.color + ';color:#fff">' + (e.ico ? e.ico + ' ' : '') + e.txt + '</span></div>' +
+        '<b>' + esc(m.nombre) + '</b><br>🪙 <b>Punto ' + p.qrNumero + '</b> – ' + esc(p.qrNombre) +
+        '<br>Hora: <b>' + esc(p.hora) + '</b> <span class="muted">(de ' + esc(p.desde) + ' a ' + esc(p.hasta) + ')</span>' +
+        (p.horaAtrapada ? '<br>Atrapada a las <b>' + esc(p.horaAtrapada) + '</b>' : '') +
+        (p.total > 1 ? '<br>' + p.atrapadas + ' de ' + p.total + ' integrantes' : '') +
+        '<br>Servidor: ' + esc(m.asignados.join(', ')) + '</div>', p.hora + ' · ' + e.txt + ' · ' + p.qrNombre));
     });
-    lg.setMap(map);
-    var area = Math.round(m.puntos.length * Math.PI * radio * radio);
-    return { layer: lg, color: color, on: true, html: '<b>' + esc(m.nombre) + '</b> <span class="badge">' + m.modo + '</span><br><span class="muted">' + m.puntos.length + ' puntos · ' + hechos + ' escaneados · ≈' + area.toLocaleString() + ' m²<br>' + esc(m.asignados.join(', ')) + '</span>' };
+    var key = 'm' + m.id, vis = on[key] === undefined ? true : on[key];
+    if (vis) lg.setMap(map);
+    var c = m.cuenta || {};
+    LEY.cob.push({ key: key, layer: lg, color: color, on: vis, html: '<b>' + esc(m.nombre) + '</b><br><span class="muted">' + esc(m.asignados.join(', ')) + '</span><br>' +
+      '<span class="small"><b style="color:#15925a">✓ ' + (c['ATRAPADA'] || 0) + '</b> · <b style="color:#e59a00">⏳ ' + (c['EN CURSO'] || 0) + '</b> · <b style="color:#5f6b7a">' + (c['PENDIENTE'] || 0) + ' pend.</b>' +
+      (c['NO CUMPLIDO'] ? ' · <b style="color:#cf3b3b">✕ ' + c['NO CUMPLIDO'] + ' no cumpl.</b>' : '') + '</span>' });
   });
-  var nU = Object.keys(unicos).length;
-  LEY.cob.push({ soloTexto: true, layer: new Capa(), html: '<b>Resumen ' + esc(COB_DATA.fecha) + '</b><br><span class="muted">' + COB_DATA.mallas.length + ' mallas · ' + nU + ' puntos únicos cubiertos · ≈' + Math.round(nU * Math.PI * radio * radio).toLocaleString() + ' m² de cobertura (radio ' + radio + ' m)</span>' });
-  capasMalla.forEach(function (c) { LEY.cob.push(c); });
   var lAll = new Capa();
   COB_DATA.qrs.forEach(function (q) {
     lAll.add(gmCirculo(q.lat, q.lng, radio, '#777777', .18));
     lAll.add(gmPunto(map, q.lat, q.lng, '#333', 8, 'Punto ' + q.numero + ' · ' + q.nombre, null, '#fff'));
   });
-  var allOn = !COB_DATA.mallas.length;
-  if (allOn) { lAll.setMap(map); COB_DATA.qrs.forEach(function (q) { bounds.push([q.lat, q.lng]); }); }
-  LEY.cob.push({ layer: lAll, color: '#777', on: allOn, html: '<b>Todos los puntos</b><br><span class="muted">' + COB_DATA.qrs.length + ' puntos con radio de ' + radio + ' m</span>' });
+  var allOn = on.todos !== undefined ? on.todos : !COB_DATA.mallas.length;
+  if (allOn) lAll.setMap(map);
+  if (!COB_DATA.mallas.length) COB_DATA.qrs.forEach(function (q) { bounds.push([q.lat, q.lng]); });
+  LEY.cob.push({ key: 'todos', layer: lAll, color: '#777', on: allOn, html: '<b>Todos los puntos</b><br><span class="muted">' + COB_DATA.qrs.length + ' puntos con radio de ' + radio + ' m</span>' });
   var lE = new Capa();
   COB_DATA.escaneos.forEach(function (e) {
-    var okv = e.validez === 'VALIDO';
-    if (okv) lE.add(gmPunto(map, e.lat, e.lng, '#15925a', 14, e.hora + ' · ' + e.nombres, popupEsc(e), '#fff'));
-    else if (e.latDispositivo) lE.add(gmPunto(map, e.latDispositivo, e.lngDispositivo, '#cf3b3b', 14, 'NO VÁLIDO · ' + e.hora + ' · ' + e.nombres, popupEsc(e), '#fff'));
+    if (e.validez !== 'VALIDO' && e.latDispositivo) lE.add(gmPunto(map, e.latDispositivo, e.lngDispositivo, '#cf3b3b', 14, 'NO VÁLIDO · ' + e.hora + ' · ' + e.nombres, popupEsc(e), '#fff'));
   });
-  lE.setMap(map);
-  LEY.cob.push({ layer: lE, color: '#15925a', on: true, html: '<b>Escaneos del día</b><br><span class="muted">' + COB_DATA.escaneos.filter(function (e) { return e.validez === 'VALIDO'; }).length + ' válidos (verde) · ' + COB_DATA.escaneos.filter(function (e) { return e.validez !== 'VALIDO'; }).length + ' no válidos (rojo, ubicación real)</span>' });
+  var malos = COB_DATA.escaneos.filter(function (e) { return e.validez !== 'VALIDO'; }).length;
+  var eOn = on.esc === undefined ? true : on.esc;
+  if (eOn) lE.setMap(map);
+  LEY.cob.push({ key: 'esc', layer: lE, color: '#cf3b3b', on: eOn, html: '<b>Intentos no válidos</b><br><span class="muted">' + malos + ' (punto rojo = dónde estaba realmente el celular)</span>' });
   renderLeyenda('cob', '#cLeyenda');
-  gmAjustar(map, bounds, 18);
+  if (!mantenerVista) gmAjustar(map, bounds, 18);
 }
 
 /* ---------------- PUNTOS (MONEDAS VIRTUALES) ---------------- */
@@ -719,7 +756,7 @@ async function pdfMalla(id, btn) {
     y = doc.lastAutoTable.finalY + 8;
     var inst = ['1. Abra la app de patrullaje: verá sus monedas del día (con su grado y nombre) en el mapa.',
       '2. Llegue a cada moneda en su hora (± ' + m.tolerancia + ' min). Antes de la hora la moneda se ve opaca y no se puede atrapar.',
-      '3. A menos de ' + (CFG.geocerca || 30) + ' m, abra la cámara, gire hacia la dirección indicada y toque la moneda (se toma la foto de evidencia).',
+      '3. A menos de ' + (CFG.geocerca || 30) + ' m, abra la cámara, gire hacia la dirección indicada y apunte al piso: la moneda está sobre la calle. Tóquela (se toma la foto de evidencia).',
       'App de patrullaje: ' + (APP_URL || '')].filter(Boolean);
     if (y > 260) { doc.addPage(); y = 20; }
     doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.setTextColor(29, 36, 51); doc.text('INSTRUCCIONES', 14, y);

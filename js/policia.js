@@ -261,14 +261,22 @@ async function atrapar() {
   }
 }
 
-/* ---------- cámara: la moneda aparece en una dirección al azar ---------- */
+/* ---------- cámara: la moneda aparece en el piso, en una dirección al azar ----------
+ * Se usa la orientación del giroscopio (alpha, beta, gamma) para calcular hacia dónde apunta la
+ * cámara trasera: rumbo (giro) y ángulo hacia el piso. Las lecturas se suavizan para que la moneda
+ * no tiemble, y cuando queda en el centro se "engancha" (no se suelta por pequeños movimientos). */
+var AR = { raw: null, rel: false, hs: null, ds: null, x: null, y: null, listo: false, t: 0 };
+var AR_PISO = 48;      // grados por debajo del horizonte donde está la moneda (en la calle, ~1,5 m delante)
+var AR_CAMPO_H = 50;   // campo visual horizontal aproximado de la cámara (grados)
+var AR_CAMPO_V = 72;   // campo visual vertical aproximado (grados)
 async function abrirAR() {
   mostrar('vAR');
-  var dir = { DERECHA: 'HACIA SU DERECHA', IZQUIERDA: 'HACIA SU IZQUIERDA', ATRAS: 'DETRÁS DE USTED' }[RETO.codigo] || RETO.codigo;
-  $('#arTit').textContent = 'La moneda está ' + dir;
-  $('#arTxt').textContent = 'Gire con el celular hasta tenerla en el centro y tóquela.';
+  var dir = { DERECHA: 'A SU DERECHA', IZQUIERDA: 'A SU IZQUIERDA', ATRAS: 'DETRÁS DE USTED' }[RETO.codigo] || RETO.codigo;
+  $('#arTit').textContent = 'La moneda está en el piso, ' + dir;
+  $('#arTxt').textContent = 'Gire hacia ese lado y apunte la cámara a la calle hasta tenerla en el centro.';
   $('#arCoinIn').innerHTML = coinSVG(Object.assign(nombreMoneda(), { punto: SEL.qrNombre, hora: SEL.hora }));
   H0 = null; HEAD = null; SIN_BRUJULA = false;
+  AR = { raw: null, rel: false, hs: null, ds: null, x: null, y: null, listo: false, t: 0 };
   iniciarCuenta(RESP.segundosRestantes || 120);
   try {
     detenerCamara();
@@ -279,42 +287,73 @@ async function abrirAR() {
     return;
   }
   ORIENT = function (ev) {
-    var h = null;
-    if (typeof ev.webkitCompassHeading === 'number') h = ev.webkitCompassHeading;          // iPhone
-    else if (ev.absolute !== false && typeof ev.alpha === 'number') h = (360 - ev.alpha) % 360; // Android
-    if (h === null) return;
-    HEAD = h;
-    if (H0 === null) H0 = h;
+    if (typeof ev.alpha !== 'number' || typeof ev.beta !== 'number' || typeof ev.gamma !== 'number') return;
+    if (ev.type === 'deviceorientation') AR.rel = true;           // giroscopio (estable): preferido
+    else if (AR.rel) return;                                       // brújula absoluta solo si no hay giroscopio
+    AR.raw = orientacionCamara(ev.alpha, ev.beta, ev.gamma);
+    HEAD = AR.raw.h;
   };
-  window.addEventListener('deviceorientationabsolute', ORIENT);
   window.addEventListener('deviceorientation', ORIENT);
-  setTimeout(function () { if (HEAD === null) SIN_BRUJULA = true; }, 2000);
+  window.addEventListener('deviceorientationabsolute', ORIENT);
+  setTimeout(function () { if (!AR.raw) SIN_BRUJULA = true; }, 2000);
   requestAnimationFrame(cuadroAR);
 }
-function difAng(a) { return ((a + 540) % 360) - 180; }
-function cuadroAR() {
+/** Rumbo y ángulo hacia el piso de la cámara trasera a partir de alpha/beta/gamma (rotación Z-X'-Y'') */
+function orientacionCamara(al, be, ga) {
+  var r = Math.PI / 180, cA = Math.cos(al * r), sA = Math.sin(al * r), cB = Math.cos(be * r), sB = Math.sin(be * r), cG = Math.cos(ga * r), sG = Math.sin(ga * r);
+  var vx = -(cG * sA * sB + cA * sG), vy = -(sA * sG - cA * cG * sB), vz = -cB * cG;   // vector de la cámara (este, norte, arriba)
+  var h = (Math.atan2(vx, vy) / r + 360) % 360;
+  var abajo = Math.asin(Math.max(-1, Math.min(1, -vz))) / r;
+  return { h: h, abajo: abajo };
+}
+function difAng(a) { return ((a % 360) + 540) % 360 - 180; }
+function cuadroAR(ts) {
   if ($('#vAR').hidden) return;
-  var coin = $('#arCoin'), fl = $('#arFlecha'), W = window.innerWidth, listo = false;
+  var coin = $('#arCoin'), fl = $('#arFlecha'), W = window.innerWidth, H = window.innerHeight;
+  var dt = AR.t ? Math.min(0.1, (ts - AR.t) / 1000) : 0.016; AR.t = ts;
+  var k = 1 - Math.exp(-dt / 0.14);           // suavizado de la orientación (~0,14 s)
+  var kp = 1 - Math.exp(-dt / 0.09);          // suavizado de la posición en pantalla
+  var yc = H * 0.44, tx, ty, inc = 50, msg = '', flecha = '', clase = '';
   if (SIN_BRUJULA) {
-    // sin brújula: la moneda aparece al centro (queda anotado en el dispositivo)
-    coin.style.left = (W / 2) + 'px'; coin.style.opacity = 1; fl.hidden = true; listo = true;
-    $('#arEstado').textContent = 'Gire ' + ($('#arTit').textContent.replace('La moneda está ', '').toLowerCase()) + ' y toque la moneda.';
-  } else if (HEAD !== null && H0 !== null) {
+    tx = W / 2; ty = yc; AR.listo = true; inc = 45;
+    msg = 'Apunte la cámara al piso y toque la moneda.';
+  } else if (AR.raw) {
+    if (AR.hs === null) { AR.hs = AR.raw.h; AR.ds = AR.raw.abajo; }
+    if (AR.raw.abajo < 78) AR.hs = (AR.hs + difAng(AR.raw.h - AR.hs) * k + 360) % 360;   // mirando casi vertical el rumbo no es fiable
+    AR.ds += (AR.raw.abajo - AR.ds) * k;
+    if (H0 === null) H0 = AR.hs;
     var objetivo = (H0 + (RETO.angulo || 90) + 360) % 360;
-    var d = difAng(objetivo - HEAD);             // >0: la moneda está a la derecha
-    var x = W / 2 + (d / 30) * (W / 2);           // ~60° de campo visual
-    coin.style.left = x + 'px';
-    coin.style.opacity = Math.abs(d) < 40 ? 1 : 0;
-    listo = Math.abs(d) < 14;
-    fl.hidden = Math.abs(d) < 40;
-    fl.textContent = d > 0 ? '➜' : '⬅';
-    fl.style.left = d > 0 ? 'auto' : '18px'; fl.style.right = d > 0 ? '18px' : 'auto';
-    $('#arEstado').textContent = listo ? '¡La tiene en el centro! Tóquela para atraparla.' : 'Siga girando ' + (d > 0 ? 'a la derecha' : 'a la izquierda') + '...';
+    var d = difAng(objetivo - AR.hs);          // >0: la moneda está a la derecha
+    var dv = AR_PISO - AR.ds;                  // >0: la moneda está más abajo de donde apunta
+    if (!AR.listo && Math.abs(d) < 11 && Math.abs(dv) < 13) AR.listo = true;
+    else if (AR.listo && (Math.abs(d) > 21 || Math.abs(dv) > 24)) AR.listo = false;
+    var f = AR.listo ? 0.3 : 1;                // enganchada: casi no se mueve
+    tx = W / 2 + d * f * W / AR_CAMPO_H;
+    ty = yc + dv * f * H / AR_CAMPO_V;
+    inc = Math.max(0, Math.min(70, 90 - AR.ds));
+    if (AR.listo) msg = '¡La tiene! Tóquela o presione ATRAPAR.';
+    else if (Math.abs(d) > 22) { flecha = d > 0 ? '➜' : '⬅'; msg = 'Siga girando ' + (d > 0 ? 'a la derecha' : 'a la izquierda') + '...'; }
+    else if (dv > 13) { flecha = '⬇'; clase = 'abajo'; msg = 'Apunte la cámara más al piso: la moneda está en la calle.'; }
+    else if (dv < -13) { flecha = '⬆'; clase = 'arriba'; msg = 'Levante un poco el celular.'; }
+    else msg = 'Ya casi: centre la moneda.';
   } else {
-    coin.style.opacity = 0; $('#arEstado').textContent = 'Calibrando la brújula... mueva el celular en forma de 8.';
+    coin.style.opacity = 0; fl.hidden = true; $('#arBtn').hidden = true;
+    $('#arEstado').textContent = 'Preparando los sensores del celular...';
+    requestAnimationFrame(cuadroAR); return;
   }
-  coin.className = listo ? 'listo' : '';
-  coin.dataset.listo = listo ? '1' : '';
+  if (AR.x === null) { AR.x = tx; AR.y = ty; }
+  AR.x += (tx - AR.x) * kp; AR.y += (ty - AR.y) * kp;
+  var visible = AR.x > -120 && AR.x < W + 120 && AR.y > -120 && AR.y < H + 60;
+  coin.style.transform = 'translate3d(' + AR.x.toFixed(1) + 'px,' + AR.y.toFixed(1) + 'px,0)';
+  coin.style.opacity = visible ? 1 : 0;
+  $('#arSuelo').style.transform = 'rotateX(' + inc.toFixed(1) + 'deg)';
+  fl.hidden = !flecha; fl.textContent = flecha; fl.className = 'ar-flecha ' + clase;
+  if (flecha === '➜') { fl.style.left = 'auto'; fl.style.right = '18px'; }
+  else if (flecha === '⬅') { fl.style.left = '18px'; fl.style.right = 'auto'; }
+  coin.className = AR.listo ? 'listo' : '';
+  coin.dataset.listo = AR.listo ? '1' : '';
+  $('#arBtn').hidden = !AR.listo;
+  $('#arEstado').textContent = msg;
   requestAnimationFrame(cuadroAR);
 }
 function iniciarCuenta(seg) {
@@ -337,7 +376,7 @@ function cancelarAR() { detenerCamara(); abrirMoneda(MONEDAS.indexOf(SEL)); }
 /** Al tocar la moneda se toma la foto de evidencia (cámara en vivo, sin galería) */
 async function tocarMoneda() {
   if (OCUPADO) return;
-  if ($('#arCoin').dataset.listo !== '1') { toast('Gire hasta tener la moneda en el centro.', 'err'); return; }
+  if ($('#arCoin').dataset.listo !== '1') { toast('Gire y apunte al piso hasta tener la moneda en el centro.', 'err'); return; }
   var v = $('#arVid');
   if (!v.videoWidth) { toast('La cámara aún no está lista.', 'err'); return; }
   OCUPADO = true;
