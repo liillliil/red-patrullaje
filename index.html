@@ -52,16 +52,23 @@
     /* cámara RA */
     #vAR{position:fixed;inset:0;background:#000;color:#fff;overflow:hidden}
     #arVid{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
-    #arCoin{position:absolute;top:34%;width:190px;height:190px;margin-left:-95px;transition:left .08s linear,opacity .2s;filter:drop-shadow(0 0 22px rgba(255,211,77,.85));border:0;background:none;padding:0;cursor:pointer}
-    #arCoin .in{width:100%;height:100%;animation:giro 3s ease-in-out infinite}
-    #arCoin.listo .in{animation:giro 1.4s ease-in-out infinite}
-    @keyframes giro{0%,100%{transform:translateY(0) rotateY(0)}25%{transform:translateY(-10px) rotateY(20deg)}75%{transform:translateY(-10px) rotateY(-20deg)}}
+    /* la moneda aparece "pegada" en la calle: hay que apuntar la cámara al piso */
+    #arCoin{position:absolute;left:0;top:0;width:220px;height:220px;margin:-110px 0 0 -110px;border:0;background:none;padding:0;cursor:pointer;opacity:0;transition:opacity .25s;perspective:650px;touch-action:manipulation;will-change:transform}
+    #arCoin .suelo{position:absolute;inset:0;transform-style:preserve-3d;transform:rotateX(50deg)}
+    #arCoin .sombra{position:absolute;inset:4%;border-radius:50%;background:radial-gradient(closest-side,rgba(0,0,0,.6),rgba(0,0,0,0));transform:translate(6px,14px)}
+    #arCoin .halo{position:absolute;inset:-4%;border-radius:50%;border:5px solid rgba(255,211,77,.95);animation:halo 1.8s ease-out infinite}
+    #arCoin.listo .halo{border-color:#3ddc84;animation-duration:1.1s}
+    #arCoin .in{position:absolute;inset:0;filter:drop-shadow(0 0 16px rgba(255,211,77,.8))}
+    @keyframes halo{0%{transform:scale(.9);opacity:.95}100%{transform:scale(1.45);opacity:0}}
     .ar-top{position:absolute;top:0;left:0;right:0;padding:16px 14px;display:flex;justify-content:space-between;align-items:center;background:linear-gradient(rgba(0,0,0,.6),transparent)}
     .pill{font-size:13px;font-weight:800;padding:6px 12px;border-radius:20px;background:rgba(0,0,0,.55)}
-    .ar-flecha{position:absolute;top:44%;font-size:60px;font-weight:900;color:#ffd34d;text-shadow:0 2px 8px #000}
+    .ar-flecha{position:absolute;top:40%;font-size:64px;font-weight:900;color:#ffd34d;text-shadow:0 2px 8px #000;line-height:1}
+    .ar-flecha.abajo{top:auto;bottom:236px;left:50%!important;right:auto!important;transform:translateX(-50%);animation:baja 1s ease-in-out infinite}
+    .ar-flecha.arriba{top:96px;left:50%!important;right:auto!important;transform:translateX(-50%)}
+    @keyframes baja{0%,100%{margin-bottom:0}50%{margin-bottom:-14px}}
     .ar-bot{position:absolute;left:12px;right:12px;bottom:18px;display:flex;flex-direction:column;gap:10px}
-    .reto{background:#ffd34d;color:#0b2e6b;border-radius:16px;padding:12px 14px}
-    .reto small{font-weight:800;font-size:11px;letter-spacing:.5px} .reto b{display:block;font-size:21px}
+    .reto{background:#ffd34d;color:#0b2e6b;border-radius:16px;padding:10px 14px}
+    .reto small{font-weight:800;font-size:11px;letter-spacing:.5px} .reto b{display:block;font-size:19px}
     .flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .25s}
   </style>
 </head>
@@ -157,10 +164,11 @@
   <video id="arVid" playsinline muted autoplay></video>
   <div class="ar-top"><span class="pill" style="background:#cf3b3b">● EN VIVO</span><span class="pill" id="arCd">⏱ 2:00</span></div>
   <div class="ar-flecha" id="arFlecha" hidden></div>
-  <button id="arCoin" onclick="tocarMoneda()" aria-label="Atrapar la moneda"><div class="in" id="arCoinIn"></div></button>
+  <button id="arCoin" onclick="tocarMoneda()" aria-label="Atrapar la moneda"><div class="suelo" id="arSuelo"><div class="sombra"></div><div class="halo"></div><div class="in" id="arCoinIn"></div></div></button>
   <div class="ar-bot">
     <div class="reto"><small>RETO AL AZAR</small><b id="arTit"></b><span id="arTxt" style="font-size:14px"></span></div>
     <div class="small center" id="arEstado" style="text-shadow:0 1px 3px #000"></div>
+    <button class="btn btn-block" id="arBtn" hidden onclick="tocarMoneda()" style="background:#3ddc84;color:#0b2e6b;font-weight:900;font-size:19px;border:0">🪙 ATRAPAR LA MONEDA</button>
     <button class="btn btn-block" onclick="cancelarAR()" style="background:rgba(0,0,0,.55);color:#fff;border:0">Cancelar</button>
   </div>
   <div class="flash" id="arFlash"></div>
